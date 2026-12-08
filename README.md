@@ -285,6 +285,13 @@ the loader never substitutes a degraded image for its GT.
 
 Run from this repository on the training server:
 
+The RSH trainer supports both `torch.amp.GradScaler` and the older
+`torch.cuda.amp.GradScaler` API (PyTorch >=1.13 with a matching torchvision).
+An existing Python 3.8 / CUDA environment does not need a PyTorch upgrade just
+to resolve the missing `torch.amp.GradScaler` attribute. Keep the existing
+compatible CUDA-enabled torch/torchvision installation when dependencies are
+already satisfied.
+
 ```bash
 python3 -m pip install -r requirements-rsh.txt
 python3 train_rsh_joint.py --check-data-only --check-overlap-hashes

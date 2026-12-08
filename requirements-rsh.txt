@@ -1,5 +1,5 @@
-torch>=2.4
-torchvision>=0.19
+torch>=1.13
+torchvision>=0.14
 einops
 numpy
 pillow>=9.1

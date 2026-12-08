@@ -2,16 +2,62 @@
 
 import importlib.util
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 import numpy as np
 from PIL import Image
 
 from utils.rsh_data import (CLASSES, SUBDIRS, Pair, PairedImages, collect_pairs,
                             evaluation_indices, reject_overlap, require_validation_counts, validate_pairs)
-from train_rsh_joint import parser, report_delta, resolve_epoch_schedule, should_validate, validation_modes
+from train_rsh_joint import (context, make_grad_scaler, parser, report_delta,
+                             resolve_epoch_schedule, should_validate, validation_modes)
+
+
+class AmpCompatibilityTests(unittest.TestCase):
+    def test_modern_grad_scaler_is_preferred(self):
+        modern, legacy = Mock(return_value="modern"), Mock(return_value="legacy")
+        fake = SimpleNamespace(amp=SimpleNamespace(GradScaler=modern),
+                               cuda=SimpleNamespace(amp=SimpleNamespace(GradScaler=legacy)))
+        with patch.dict(sys.modules, {"torch": fake}):
+            self.assertEqual(make_grad_scaler(True), "modern")
+        modern.assert_called_once_with("cuda", enabled=True)
+        legacy.assert_not_called()
+
+    def test_missing_grad_scaler_in_amp_uses_cuda_amp_even_when_disabled(self):
+        # Matches the reported Python 3.8 server API layout and the default --amp=False.
+        legacy = Mock(return_value="legacy")
+        fake = SimpleNamespace(amp=SimpleNamespace(),
+                               cuda=SimpleNamespace(amp=SimpleNamespace(GradScaler=legacy)))
+        with patch.dict(sys.modules, {"torch": fake}):
+            self.assertEqual(make_grad_scaler(False), "legacy")
+        legacy.assert_called_once_with(enabled=False)
+
+    def test_missing_amp_namespace_uses_cuda_amp(self):
+        legacy = Mock(return_value="legacy")
+        fake = SimpleNamespace(cuda=SimpleNamespace(amp=SimpleNamespace(GradScaler=legacy)))
+        with patch.dict(sys.modules, {"torch": fake}):
+            self.assertEqual(make_grad_scaler(True), "legacy")
+        legacy.assert_called_once_with(enabled=True)
+
+    def test_disabled_amp_does_not_enter_cuda_autocast(self):
+        fake = SimpleNamespace()
+        with patch.dict(sys.modules, {"torch": fake}):
+            with context(SimpleNamespace(amp=False), SimpleNamespace(type="cuda")):
+                pass
+            with context(SimpleNamespace(amp=True), SimpleNamespace(type="cpu")):
+                pass
+
+    def test_legacy_autocast_is_used_when_top_level_api_is_missing(self):
+        legacy = Mock(return_value="legacy context")
+        fake = SimpleNamespace(float16="half", cuda=SimpleNamespace(amp=SimpleNamespace(autocast=legacy)))
+        with patch.dict(sys.modules, {"torch": fake}):
+            result = context(SimpleNamespace(amp=True), SimpleNamespace(type="cuda"))
+        self.assertEqual(result, "legacy context")
+        legacy.assert_called_once_with(dtype="half")
 
 
 class ScheduleTests(unittest.TestCase):

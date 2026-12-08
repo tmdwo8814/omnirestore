@@ -92,7 +92,21 @@ def seed_worker(_):
 
 def context(args, device):
     import torch
-    return torch.autocast("cuda", dtype=torch.float16) if args.amp and device.type == "cuda" else nullcontext()
+    if not args.amp or device.type != "cuda":
+        return nullcontext()
+    autocast = getattr(torch, "autocast", None)
+    if autocast is not None:
+        return autocast("cuda", dtype=torch.float16)
+    return torch.cuda.amp.autocast(dtype=torch.float16)
+
+
+def make_grad_scaler(enabled):
+    """Use the current AMP API when available, otherwise the legacy CUDA API."""
+    import torch
+    factory = getattr(getattr(torch, "amp", None), "GradScaler", None)
+    if factory is not None:
+        return factory("cuda", enabled=enabled)
+    return torch.cuda.amp.GradScaler(enabled=enabled)
 
 
 def restore_tiled(model, image, embedding, tile, overlap):
@@ -349,7 +363,7 @@ def run(args, train_pairs, val_pairs):
         optimizer = torch.optim.AdamW(parameter_groups, weight_decay=args.weight_decay)
         epochs = args.max_epochs
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
-        scaler = torch.amp.GradScaler("cuda", enabled=args.amp and device.type == "cuda")
+        scaler = make_grad_scaler(enabled=args.amp and device.type == "cuda")
         start, best_psnr = 0, -float("inf")
         if saved:
             optimizer.load_state_dict(saved["optimizer"])
