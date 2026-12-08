@@ -1,0 +1,6 @@
+torch>=2.4
+torchvision>=0.19
+einops
+numpy
+pillow>=9.1
+scikit-image>=0.19
