@@ -3,7 +3,7 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from torchvision.models import resnet18
+from torchvision.models import ResNet18_Weights, resnet18
 
 
 CLASSES = ("haze", "rain", "snow")
@@ -36,9 +36,9 @@ def load_prototypes(path):
 
 
 class RGBEncoder(nn.Module):
-    def __init__(self):
+    def __init__(self, pretrained=False):
         super().__init__()
-        network = resnet18(weights=None)
+        network = resnet18(weights=ResNet18_Weights.IMAGENET1K_V1 if pretrained else None)
         self.backbone = nn.Sequential(network.conv1, network.bn1, network.relu,
                                       network.maxpool, network.layer1, network.layer2,
                                       network.layer3, network.layer4)

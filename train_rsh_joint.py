@@ -186,8 +186,11 @@ def validate(model, loader, args, device, warmup, rank, world, expected_counts):
                     continue
                 with context(args, device):
                     # Only the oracle-text path gets the known weather label.
-                    restore_condition = embedding if mode == "rgb_only" else model.condition_with_text(
-                        embedding, batch["label"].to(device))
+                    if mode == "rgb_only":
+                        restore_condition = (model.condition_without_text(embedding)
+                                             if hasattr(model, "condition_without_text") else embedding)
+                    else:
+                        restore_condition = model.condition_with_text(embedding, batch["label"].to(device))
                     prediction = restore_tiled(model, image, restore_condition,
                                                args.val_tile_size, args.val_tile_overlap)
                 mse = float((prediction.float() - target.float()).square().mean().item())

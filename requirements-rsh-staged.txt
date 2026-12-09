@@ -1,0 +1,3 @@
+-r requirements-rsh.txt
+# Only the one-time text-feature preparation stage needs open_clip.
+open_clip_torch>=2.0,<3

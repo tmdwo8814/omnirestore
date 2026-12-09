@@ -213,6 +213,7 @@ class PairingTests(unittest.TestCase):
                 self.register_buffer("prototypes", torch.nn.functional.normalize(torch.randn(3, 512), dim=-1))
                 self.text_fusion = nn.Identity()
                 self.text_calls = 0
+                self.rgb_calls = 0
 
             def encode(self, condition):
                 return condition.new_ones((condition.shape[0], 512)) / (512 ** 0.5)
@@ -220,6 +221,10 @@ class PairingTests(unittest.TestCase):
             def condition_with_text(self, embedding, labels):
                 self.text_calls += 1
                 return embedding + 0.2
+
+            def condition_without_text(self, embedding):
+                self.rgb_calls += 1
+                return embedding
 
             def restore(self, image, embedding):
                 return image - embedding[:, :1, None, None] * 0.01
@@ -233,6 +238,7 @@ class PairingTests(unittest.TestCase):
         reports = validate(model, DataLoader(data, batch_size=1), args, torch.device("cpu"),
                            False, 0, 1, dict.fromkeys(CLASSES, 1))
         self.assertEqual(model.text_calls, 3)
+        self.assertEqual(model.rgb_calls, 3)
         for mode in ("rgb_only", "rgb_text"):
             self.assertEqual([reports[mode][c]["n"] for c in CLASSES], [1, 1, 1])
             self.assertEqual(reports[mode]["macro"]["n"], 3)

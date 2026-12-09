@@ -402,3 +402,100 @@ weather accuracy for each mode. PSNR uses RGB `[0,1]`, no border crop, a per-ima
 sets and `val500` are not used in this run. For synthetic smoke-test datasets only,
 `--expected-val-per-weather 0` disables the 1,250-pair assertion; all loaded pairs
 are still evaluated. Production runs should retain the default count assertion.
+
+## RSH v3: separated stages, ImageNet initialization and adapted CLIP prototypes
+
+The new experiment uses `train_rsh_staged.py`, `model/rsh_staged.py`, and the
+`*_rsh_staged.sh` launchers. The preceding joint trainer remains a separate v2
+experiment; its checkpoints are not compatible with v3.
+
+The default launcher restricts visible physical GPUs to **0,1,2** and starts
+**3 workers**. Batch size is **8 per GPU**, doubled from the previous 4; the
+global batch is **24**, compared with the former 8 on two GPUs. Data remains
+15,000 training pairs and all 1,250 validation pairs per weather (3,750 total).
+
+1. **Prepare once.** A frozen OpenAI CLIP ViT-B-32 text encoder encodes the
+   fixed haze/rain/snow prompt bank. Normalized mean features are cached in
+   `clip_text_features.pt`. These are direct CLIP features, not the old KAN-adapted
+   prototypes. CLIP can download its standard weights if not cached.
+2. **Stage 1 (default maximum 30 epochs).** Start the RGB ResNet18 backbone
+   from ImageNet1K V1 weights and fine-tune it. Image projection heads start
+   randomly. Learn one zero-initialized residual vector per class:
+   `T = normalize(T_CLIP + text_delta)`. The base CLIP features are fixed.
+   Every training RGB is weakly perturbed: Gaussian noise with sigma 0.01,
+   brightness offset in [-0.03,0.03], and contrast factor in [0.95,1.05],
+   clamped to [0,1]. Classification validation uses clean RGB.
+3. **Stage 2 (maximum 200 epochs).** Load the best Stage 1 encoder and adapted
+   prototypes, freeze their parameters **and BatchNorm statistics**, and train
+   a fresh WADNet plus an ordinary `Linear(1024,512)`. There is no residual
+   embedding addition or L2 normalization after this Linear. Stage 2 never
+   calls the photometric perturbation function; normal paired crop/flip/rotation
+   augmentation remains aligned between input and GT.
+
+By default the two trained conditions are:
+
+```text
+RGB only: e_rgb = Linear([zeros_like(T), z])
+RGB+text: e_txt = Linear([T[known_weather], z])
+```
+
+Both use the same learned Linear and WADNet, so RGB-only still has a trained
+conditioning path. Set `RGB_ONLY_CONDITION=predicted` in the training launcher
+to instead use `Linear([T[predicted_weather],z])` for RGB-only input, matching the
+paper's automatic class/prototype retrieval concept. This policy applies in
+training and evaluation, is stored in the checkpoint, and cannot be silently
+changed on resume. Both policies require only RGB at deployment. With the
+predicted policy, correctly classified images have the same condition in the
+two modes, so their outputs can be identical.
+
+Stage 1 minimizes `CE + 0.1*cosine_alignment + 0.01*text_anchor`, with temperature
+0.07. The anchor keeps adapted prototypes near the fixed CLIP features.
+Stage 2 minimizes `(L_rgb + L_txt)/2`, where each reconstruction loss is
+`Charbonnier + 0.1*edge + 0.01*range_penalty`. Stage 2 adds no classification
+loss and passes no reconstruction gradients into the frozen Stage 1 model.
+Default learning rates are 1e-5 for the ImageNet backbone, 1e-4 for Stage 1
+heads/text deltas, and 2e-4 for Stage 2 restorer/projection, with cosine decay.
+
+Validation runs every **20 epochs** and at each stage's final epoch. Stage 1
+selects by clean-weather accuracy, breaking ties by lower CE. Stage 2 evaluates
+**both modes on all 3,750 pairs** and selects its best checkpoint by RGB-only
+macro PSNR. Each stage saves `last.pt` every epoch and `best.pt` on improvement.
+Epoch budgets are per stage: default **30 + 200**, not 200 combined. Override
+`STAGE1_EPOCHS` and `MAX_EPOCHS` independently if a different split is desired.
+
+```bash
+# Use the existing compatible CUDA torch/torchvision installation.
+# open_clip is needed only for the one-time preparation step.
+python3 -m pip install -r requirements-rsh-staged.txt
+python3 -m unittest discover -s tests -p 'test_rsh_staged.py' -v
+
+# Prepare CLIP cache, train Stage 1, then train Stage 2.
+NPROC=3 bash scripts/train_rsh_staged.sh
+
+# Explicit defaults; extra command-line arguments apply to Stage 2 only.
+NPROC=3 STAGE1_EPOCHS=30 MAX_EPOCHS=200 VAL_INTERVAL=20 BATCH_SIZE=8 \
+  bash scripts/train_rsh_staged.sh
+
+# Final evaluation of the same best checkpoint in both modes.
+NPROC=3 bash scripts/eval_rsh_staged.sh
+```
+
+The default output root is `runs/rsh_staged_v3`, containing the CLIP feature
+cache, `stage1/{best,last}.pt`, `stage2/{best,last}.pt`, and `report/`.
+Reports retain per-weather PSNR/SSIM, full evaluated counts, per-image CSV,
+and RGB+text minus RGB-only differences. Stage 2 checkpoints contain the entire
+frozen encoder and adapted prototypes, so final evaluation needs neither the
+CLIP cache nor a separate Stage 1 checkpoint.
+
+For explicit resume, launch the desired stage separately with its own `last.pt`
+and the same original training options; prepare/model downloads are skipped:
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1,2 torchrun --standalone --nproc_per_node=3 train_rsh_staged.py \
+  --stage stage1 --output runs/rsh_staged_v3/stage1 --max-epochs 30 \
+  --resume runs/rsh_staged_v3/stage1/last.pt
+
+CUDA_VISIBLE_DEVICES=0,1,2 torchrun --standalone --nproc_per_node=3 train_rsh_staged.py \
+  --stage stage2 --output runs/rsh_staged_v3/stage2 --max-epochs 200 \
+  --resume runs/rsh_staged_v3/stage2/last.pt
+```
